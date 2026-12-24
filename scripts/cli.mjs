@@ -78,6 +78,7 @@ function setValue() {
   const current = loadSettings(dataDir);
   let value = rawValue;
   if (['enabled', 'sandboxPassthrough', 'auditLog'].includes(key)) value = parseBool(rawValue);
+  else if (key === 'activeModes') value = rawValue.split(',').map(item => item.trim()).filter(Boolean);
   else if (['timeoutMs', 'maxTranscriptChars', 'maxTranscriptBytes', 'maxToolArgsChars', 'defaultNotificationTimeoutSeconds'].includes(key)) value = parseInteger(rawValue);
   else if (!(key in DEFAULT_SETTINGS)) throw new Error(`unknown setting: ${key}`);
   const updated = saveSettings(dataDir, { ...current, [key]: value });

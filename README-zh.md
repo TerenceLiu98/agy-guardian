@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Antigravity 原生插件：在 `agy` / Codeg（`agy acp`）的 **Auto 模式**下，用一个通过 ACP 调用的只读审核模型，对需要确认的工具调用做风险审核。
+Antigravity 原生插件：在 `agy` / Codeg（`agy acp`）的 **Accept Edits 模式**（推荐）或 **Auto 模式**下，用一个通过 ACP 调用的只读审核模型，对需要确认的工具调用做风险审核。
 
 ## 功能
 
@@ -29,6 +29,25 @@ agy plugin install .
 
 如果之前配置了旧的全局 `~/.gemini/config/hooks.json` 审批 Hook，请同时停用它，避免重复审核。
 
+## 推荐配置（避免双重审核）
+
+Antigravity 内置 **Auto** 模式会对需要离开 Sandbox 的命令运行自己的安全审核器。如果同时启用本插件，同一条命令可能被 Auto 和插件审核两次，而且 Auto 仍可能弹出权限确认。为了让插件成为唯一的审核层，建议：
+
+使用 **Accept Edits** 模式，开启终端 Sandbox，并将工具权限设为 **proceed-in-sandbox**：
+
+```json
+// ~/.gemini/antigravity-cli/settings.json
+{
+  "agentMode": "accept-edits",
+  "enableTerminalSandbox": true,
+  "toolPermission": "proceed-in-sandbox"
+}
+```
+
+Codeg 中请在会话模式选择器选择 **Accept Edits**，并保留 Sandbox / proceed-in-sandbox 设置。
+
+插件默认的 `activeModes` 为 `["accept-edits", "auto"]`。Auto 模式仍然支持，但可能出现上述双重审核。
+
 ## 设置
 
 配置存放在插件数据目录：
@@ -44,6 +63,7 @@ agy plugin install .
 | `enabled` | `true` | 是否启用插件审核 |
 | `model` | `gemini-4-neon` | 审核模型 |
 | `thoughtLevel` | `low` | 思考等级：`low / medium / high / xhigh` |
+| `activeModes` | `["accept-edits", "auto"]` | 插件生效的 agy 执行模式 |
 | `timeoutMs` | `60000` | 单次审核超时 |
 | `sandboxPassthrough` | `true` | Sandbox 内命令跳过审核 |
 | `approveDecision` | `auto_approve` | 自动通过时返回的决策 |
@@ -58,6 +78,7 @@ node scripts/cli.mjs status
 node scripts/cli.mjs logs 20
 node scripts/cli.mjs set model gemini-4-neon
 node scripts/cli.mjs set thoughtLevel medium
+node scripts/cli.mjs set activeModes accept-edits,auto
 ```
 
 ## 开发

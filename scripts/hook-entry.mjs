@@ -138,7 +138,7 @@ async function runHook() {
 
   const conversationId = typeof payload.conversationId === 'string' ? payload.conversationId : '';
   const agyMode = detectAgyMode(conversationId, { env: process.env });
-  if (agyMode !== 'auto') {
+  if (!agyMode || !settings.activeModes.includes(agyMode)) {
     writeJson({});
     return;
   }

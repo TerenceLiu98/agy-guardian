@@ -207,6 +207,23 @@ test('mode detection reads ACP and CLI logs', () => {
   assert.equal(detectAgyMode('test-conversation', { env: cli.env, home: '/tmp/none' }), 'plan');
 });
 
+test('hook: accept-edits mode is active and reviewable', () => {
+  const run = makeTestEnv({
+    mode: 'accept-edits',
+    response: JSON.stringify({
+      risk_level: 'low',
+      user_authorization: 'high',
+      outcome: 'allow',
+      rationale: '只读审查'
+    })
+  });
+  const result = runHook(basePayload(run.transcriptPath), run.env);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /"decision":"auto_approve"/);
+  const records = auditRecords(run.dataDir);
+  assert.equal(records.length, 1);
+});
+
 test('hook: non-auto mode is a passthrough', () => {
   const run = makeTestEnv({ mode: 'plan' });
   const result = runHook(basePayload(run.transcriptPath), run.env);

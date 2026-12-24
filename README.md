@@ -2,7 +2,7 @@
 
 [简体中文](README-zh.md)
 
-A native Antigravity plugin that performs automatic risk review for tool calls that need approval when `agy` (or Codeg via `agy acp`) is running in **Auto** mode. The reviewer is invoked through ACP and is read-only.
+A native Antigravity plugin that performs automatic risk review for tool calls that need approval when `agy` (or Codeg via `agy acp`) is running in **Accept Edits** mode (recommended) or **Auto** mode. The reviewer is invoked through ACP and is read-only.
 
 ## Features
 
@@ -29,6 +29,25 @@ After installation, plugin hooks load automatically for `agy` CLI and Codeg (whi
 
 If you previously configured a global `~/.gemini/config/hooks.json` approval hook, disable it to avoid duplicate review.
 
+## Recommended setup (avoid double review)
+
+Antigravity's built-in **Auto** mode runs its own safety reviewer for commands outside the sandbox. If this plugin is also active, Auto and the plugin can review the same command twice and Auto may still show a permission prompt. To make the plugin the single review layer:
+
+Use **Accept Edits** mode with the terminal sandbox enabled and tool permission set to **proceed-in-sandbox**:
+
+```json
+// ~/.gemini/antigravity-cli/settings.json
+{
+  "agentMode": "accept-edits",
+  "enableTerminalSandbox": true,
+  "toolPermission": "proceed-in-sandbox"
+}
+```
+
+For Codeg, choose **Accept Edits** in the session mode picker and keep the sandbox/proceed-in-sandbox settings.
+
+The plugin is active by default in `activeModes`: `["accept-edits", "auto"]`. Auto still works, but may double-review as described above.
+
 ## Settings
 
 Settings are stored in the plugin data directory:
@@ -44,6 +63,7 @@ Common settings:
 | `enabled` | `true` | Enable automatic review |
 | `model` | `gemini-4-neon` | Reviewer model |
 | `thoughtLevel` | `low` | Thinking level: `low / medium / high / xhigh` |
+| `activeModes` | `["accept-edits", "auto"]` | agy execution modes where the plugin is active |
 | `timeoutMs` | `60000` | Per-review timeout |
 | `sandboxPassthrough` | `true` | Skip review for commands inside the sandbox |
 | `approveDecision` | `auto_approve` | Decision returned when approved |
@@ -58,6 +78,7 @@ node scripts/cli.mjs status
 node scripts/cli.mjs logs 20
 node scripts/cli.mjs set model gemini-4-neon
 node scripts/cli.mjs set thoughtLevel medium
+node scripts/cli.mjs set activeModes accept-edits,auto
 ```
 
 ## Development
