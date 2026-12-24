@@ -1,0 +1,19 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agy-guardian",
+  "displayName": "Agy Guardian",
+  "version": "0.1.0",
+  "description": "ACP-based automatic permission review for Antigravity tool calls, with deterministic fast paths, transcript evidence, and an audit log.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "TerenceLiu"
+  },
+  "license": "LicenseRef-MITNC-1.1",
+  "keywords": [
+    "antigravity",
+    "permission",
+    "review",
+    "acp",
+    "guardian"
+  ]
+}

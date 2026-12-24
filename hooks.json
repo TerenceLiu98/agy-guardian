@@ -1,0 +1,24 @@
+{
+  "agy-guardian": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/hook-entry.mjs PreInvocation",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/hook-entry.mjs PreToolUse",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}

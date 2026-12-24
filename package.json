@@ -1,0 +1,14 @@
+{
+  "name": "agy-guardian",
+  "version": "0.1.0",
+  "description": "ACP-based automatic permission review plugin for Antigravity",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "validate": "agy plugin validate --strict ."
+  }
+}
