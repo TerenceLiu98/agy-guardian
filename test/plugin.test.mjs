@@ -84,7 +84,7 @@ function basePayload(transcriptPath, overrides = {}) {
     hookEventName: 'PreToolUse',
     toolCall: {
       id: 'tool-1',
-      name: 'mcp_codeg-mcp_delegate_to_agent',
+      name: 'mcp_demo_delegate_to_agent',
       args: { agent_type: 'claude_code', task: 'Read-only review of the plan' }
     },
     ...overrides
@@ -246,10 +246,10 @@ test('hook: delegate_to_agent review uses fake ACP and records audit', () => {
   assert.match(result.stdout, /"decision":"auto_approve"/);
   const records = auditRecords(run.dataDir);
   assert.equal(records.length, 1);
-  assert.equal(records[0].tool, 'mcp_codeg-mcp_delegate_to_agent');
+  assert.equal(records[0].tool, 'mcp_demo_delegate_to_agent');
   assert.equal(records[0].decision, 'auto_approve');
   assert.equal(records[0].risk_level, 'low');
-  assert.equal(records[0].model, 'gemini-4-neon');
+  assert.equal(records[0].model, 'gemini-helium');
 });
 
 test('hook: critical denial maps to deny and fallback handles reviewer error', () => {

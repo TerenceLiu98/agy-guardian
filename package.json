@@ -1,6 +1,6 @@
 {
   "name": "agy-guardian",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "ACP-based automatic permission review plugin for Antigravity",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",

@@ -43,7 +43,7 @@ rl.on('line', line => {
     reply(msg.id, {
       sessionId: 'fake-session',
       configOptions: [
-        { id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }] },
+        { id: 'model', currentValue: 'gemini-helium', options: [{ value: 'gemini-helium' }] },
         { id: 'thought_level', currentValue: 'high', options: [{ value: 'low' }, { value: 'high' }] },
         { id: 'mode', currentValue: 'default', options: [{ value: 'default' }] }
       ]
