@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -50,12 +51,36 @@ rl.on('line', line => {
     });
     return;
   }
+  if (msg.method === 'session/load') {
+    if (process.env.FAKE_GUARDIAN_LOAD_ERROR === '1') {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'fake load failure' } });
+      return;
+    }
+    reply(msg.id, {
+      sessionId: msg.params?.sessionId || 'fake-session',
+      configOptions: [
+        { id: 'model', currentValue: 'gemini-helium', options: [{ value: 'gemini-helium' }] },
+        { id: 'thought_level', currentValue: 'low', options: [{ value: 'low' }, { value: 'high' }] }
+      ]
+    });
+    return;
+  }
   if (msg.method === 'session/set_config_option') {
     reply(msg.id, {});
     return;
   }
   if (msg.method === 'session/prompt') {
     const text = process.env.FAKE_GUARDIAN_RAW_RESPONSE || reviewText();
+    if (process.env.FAKE_GUARDIAN_PROMPT_LOG) {
+      try {
+        appendFileSync(
+          process.env.FAKE_GUARDIAN_PROMPT_LOG,
+          `${JSON.stringify({ sessionId: msg.params?.sessionId || '', prompt: msg.params?.prompt?.[0]?.text || '' })}\n`
+        );
+      } catch {
+        // Ignore prompt logging failures in tests.
+      }
+    }
     if (process.env.FAKE_GUARDIAN_FORCE_PERMISSION === '1') {
       send({
         jsonrpc: '2.0',

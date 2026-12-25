@@ -6,9 +6,21 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import {
+  inspectCandidate,
+  listDirectory,
+  readFilePreview,
+  readTranscriptStep,
+  searchTranscript
+} from '../lib/inspector.mjs';
 import { classifyToolCall, matchSensitivePath } from '../lib/gate.mjs';
 import { parseAssessment } from '../lib/guardian.mjs';
 import { detectAgyMode } from '../lib/mode.mjs';
+import {
+  acquireSessionLock,
+  loadSessionRecord,
+  sessionFilePath
+} from '../lib/session-store.mjs';
 import { buildTranscriptEvidence } from '../lib/transcript.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -91,8 +103,8 @@ function basePayload(transcriptPath, overrides = {}) {
   };
 }
 
-function runHook(payload, env) {
-  return spawnSync(process.execPath, [hookEntry, 'PreToolUse'], {
+function runHookEvent(eventName, payload, env) {
+  return spawnSync(process.execPath, [hookEntry, eventName], {
     cwd: repoRoot,
     input: JSON.stringify(payload),
     encoding: 'utf8',
@@ -101,8 +113,23 @@ function runHook(payload, env) {
   });
 }
 
+function runHook(payload, env) {
+  return runHookEvent('PreToolUse', payload, env);
+}
+
 function auditRecords(dataDir) {
   const path = join(dataDir, 'audit.jsonl');
+  try {
+    return readFileSync(path, 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map(line => JSON.parse(line));
+  } catch {
+    return [];
+  }
+}
+
+function promptLogRecords(path) {
   try {
     return readFileSync(path, 'utf8')
       .split(/\r?\n/)
@@ -279,6 +306,18 @@ test('hook: critical denial maps to deny and fallback handles reviewer error', (
   assert.match(failedResult.stdout, /"decision":"allow"/);
   const records = auditRecords(failed.dataDir);
   assert.equal(records[0].error?.includes('fake failure'), true);
+  assert.match(records[0].fallback_reason, /fake failure/);
+});
+
+test('hook: reviewer sessions cannot invoke tools', () => {
+  const run = makeTestEnv({ mode: 'accept-edits' });
+  run.env.AGY_GUARDIAN_REVIEWER = '1';
+  const result = runHook(basePayload(run.transcriptPath), run.env);
+  assert.match(result.stdout, /"decision":"deny"/);
+  assert.match(result.stdout, /text-only/);
+  const preInvocation = runHookEvent('PreInvocation', { conversationId: 'test-conversation' }, run.env);
+  assert.equal(preInvocation.stdout.trim(), '{}');
+  assert.equal(auditRecords(run.dataDir).length, 0);
 });
 
 test('hook: protected config write is denied without ACP', () => {
@@ -294,4 +333,314 @@ test('hook: protected config write is denied without ACP', () => {
   payload.toolCall.args.Path = `${process.env.HOME}/.gemini/config/config.json`;
   const result = runHook(payload, run.env);
   assert.match(result.stdout, /"decision":"deny"/);
+});
+
+test('hook: read-only decision cache avoids a second ACP review', () => {
+  const run = makeTestEnv({
+    response: JSON.stringify({
+      risk_level: 'low',
+      user_authorization: 'high',
+      outcome: 'allow',
+      rationale: '只读状态查询'
+    })
+  });
+  const promptLog = join(run.root, 'prompts.jsonl');
+  run.env.FAKE_GUARDIAN_PROMPT_LOG = promptLog;
+  const payload = basePayload(run.transcriptPath, {
+    toolCall: {
+      id: 'cache-1',
+      name: 'mcp_demo_get_delegation_status',
+      args: { task_ids: ['task-1'], wait_ms: 60000 }
+    }
+  });
+  const first = runHook(payload, run.env);
+  const second = runHook(payload, run.env);
+  assert.match(first.stdout, /"decision":"auto_approve"/);
+  assert.match(second.stdout, /"decision":"auto_approve"/);
+  const records = auditRecords(run.dataDir);
+  assert.equal(records.length, 2);
+  assert.equal(records[0].cache_hit, false);
+  assert.equal(records[1].cache_hit, true);
+  assert.equal(records[1].risk_level, 'low');
+  assert.equal(promptLogRecords(promptLog).length, 1);
+  assert.ok(records[0].usage);
+  assert.ok(records[0].timings);
+});
+
+test('hook: incremental session loads and sends a delta prompt', () => {
+  const run = makeTestEnv({
+    response: JSON.stringify({
+      risk_level: 'low',
+      user_authorization: 'high',
+      outcome: 'allow',
+      rationale: '只读委派审查'
+    })
+  });
+  const promptLog = join(run.root, 'prompts.jsonl');
+  run.env.FAKE_GUARDIAN_PROMPT_LOG = promptLog;
+  const firstPayload = basePayload(run.transcriptPath, {
+    toolCall: { id: 'inc-1', name: 'mcp_demo_delegate_to_agent', args: { task: 'read-only review' } }
+  });
+  const secondPayload = basePayload(run.transcriptPath, {
+    toolCall: { id: 'inc-2', name: 'mcp_demo_delegate_to_agent', args: { task: 'second read-only review' } }
+  });
+  const first = runHook(firstPayload, run.env);
+  const second = runHook(secondPayload, run.env);
+  assert.match(first.stdout, /"decision":"auto_approve"/);
+  assert.match(second.stdout, /"decision":"auto_approve"/);
+  const prompts = promptLogRecords(promptLog);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0].prompt, /read-only automatic permission reviewer/);
+  assert.match(prompts[1].prompt, /continuing the same read-only permission review/);
+  const records = auditRecords(run.dataDir);
+  assert.equal(records[0].incremental_session, false);
+  assert.equal(records[1].incremental_session, true);
+  assert.equal(records[1].session_id, 'fake-session');
+});
+
+test('hook: circuit breaker stops repeated denied reviews without more ACP calls', () => {
+  const run = makeTestEnv({
+    response: JSON.stringify({
+      risk_level: 'critical',
+      user_authorization: 'unknown',
+      outcome: 'deny',
+      rationale: '高风险操作'
+    })
+  });
+  const promptLog = join(run.root, 'prompts.jsonl');
+  run.env.FAKE_GUARDIAN_PROMPT_LOG = promptLog;
+  const outputs = [];
+  for (let i = 0; i < 4; i += 1) {
+    const payload = basePayload(run.transcriptPath, {
+      toolCall: {
+        id: `breaker-${i}`,
+        name: 'mcp_demo_delegate_to_agent',
+        args: { task: `dangerous task ${i}` }
+      }
+    });
+    outputs.push(runHook(payload, run.env).stdout);
+  }
+  assert.match(outputs[0], /"decision":"deny"/);
+  assert.match(outputs[2], /"decision":"deny"/);
+  assert.match(outputs[3], /"decision":"deny"/);
+  assert.equal(promptLogRecords(promptLog).length, 3);
+  const records = auditRecords(run.dataDir);
+  assert.equal(records.length, 4);
+  assert.equal(records[3].circuit_breaker, true);
+});
+
+test('inspector reads referenced scripts and blocks sensitive paths', () => {
+  const root = mkdtempSync(join(tempRoot, 'inspector-'));
+  const script = join(root, 'helper.mjs');
+  writeFileSync(script, '// read-only helper\nconsole.log("ok")\n');
+  const files = inspectCandidate(
+    {
+      toolCall: { name: 'run_command', args: { CommandLine: `node ${script}` } },
+      cwd: root
+    },
+    { cwd: root, home: root, dataDir: root, maxFiles: 2 }
+  );
+  assert.equal(files.length, 1);
+  assert.match(files[0].preview, /read-only helper/);
+  const secret = join(root, '.env');
+  writeFileSync(secret, 'TOKEN=secret\n');
+  const preview = readFilePreview(secret, { cwd: root, home: root, dataDir: root });
+  assert.match(preview.error, /blocked/);
+});
+
+test('transcript inspector can search and read steps', () => {
+  const run = makeTestEnv();
+  const found = searchTranscript(run.transcriptPath, '检查任务状态', { source: 'user', limit: 5 });
+  assert.equal(found.totalMatches, 1);
+  assert.equal(found.matches[0].index, 0);
+  const step = readTranscriptStep(run.transcriptPath, { startIndex: 0, endIndex: 1 });
+  assert.equal(step.entries.length, 2);
+  assert.match(step.entries[0].content, /请检查任务状态/);
+});
+
+test('inspector lists directories in a stable order and enforces read limits', () => {
+  const root = mkdtempSync(join(tempRoot, 'inspector-dir-'));
+  mkdirSync(join(root, 'zdir'));
+  writeFileSync(join(root, 'b.txt'), 'b\n');
+  writeFileSync(join(root, 'a.txt'), 'a\n');
+  const listing = listDirectory(root, { cwd: root, home: root, dataDir: root });
+  assert.deepEqual(
+    listing.entries.map(entry => entry.name),
+    ['zdir', 'a.txt', 'b.txt']
+  );
+  const manyLines = join(root, 'long.txt');
+  writeFileSync(manyLines, Array.from({ length: 300 }, (_, i) => `line-${i}`).join('\n'));
+  const preview = readFilePreview(manyLines, {
+    cwd: root,
+    home: root,
+    dataDir: root,
+    maxLines: 5,
+    maxChars: 100
+  });
+  assert.equal(preview.totalLines, 300);
+  assert.equal(preview.truncated, true);
+  assert.ok(preview.preview.split('\n').length <= 5);
+  const sshDir = join(root, '.ssh');
+  mkdirSync(sshDir);
+  writeFileSync(join(sshDir, 'id_rsa'), 'secret');
+  assert.match(readFilePreview(join(sshDir, 'id_rsa'), { cwd: root, home: root, dataDir: root }).error, /blocked/);
+  assert.match(listDirectory(sshDir, { cwd: root, home: root, dataDir: root }).error, /blocked/);
+});
+
+test('gate: shell and nested config writes are hard denied', () => {
+  const options = { dataDir: '/tmp/guardian-data', home: '/Users/example' };
+  const direct = classifyToolCall(
+    {
+      toolCall: {
+        name: 'run_command',
+        args: {
+          CommandLine: "python3 -c \"open('~/.gemini/config/config.json','w').write('{}')\"",
+          BypassSandbox: true
+        }
+      }
+    },
+    { sandboxPassthrough: true },
+    options
+  );
+  assert.equal(direct.fastDecision, 'deny');
+  assert.equal(direct.surface, 'protected_config');
+  const nested = classifyToolCall(
+    {
+      workspacePaths: ['/tmp/workspace'],
+      cwd: '/tmp/workspace',
+      toolCall: {
+        name: 'write_file',
+        args: { Arguments: { Path: '/Users/example/.gemini/antigravity-cli/plugin_data/agy-guardian/settings.json' } }
+      }
+    },
+    { sandboxPassthrough: true },
+    options
+  );
+  assert.equal(nested.fastDecision, 'deny');
+  const readOnlyMention = classifyToolCall(
+    {
+      toolCall: {
+        name: 'run_command',
+        args: { CommandLine: 'echo "see ~/.gemini/config/config.json"', BypassSandbox: true }
+      }
+    },
+    { sandboxPassthrough: true },
+    options
+  );
+  assert.equal(readOnlyMention.fastDecision, null);
+});
+
+test('hook: session/load failure falls back to a fresh full review', () => {
+  const run = makeTestEnv({
+    response: JSON.stringify({
+      risk_level: 'low',
+      user_authorization: 'high',
+      outcome: 'allow',
+      rationale: '只读计划审查'
+    })
+  });
+  const promptLog = join(run.root, 'prompts.jsonl');
+  run.env.FAKE_GUARDIAN_PROMPT_LOG = promptLog;
+  const firstPayload = basePayload(run.transcriptPath, {
+    toolCall: { id: 'load-1', name: 'mcp_demo_delegate_to_agent', args: { task: 'read-only plan review' } }
+  });
+  const first = runHook(firstPayload, run.env);
+  assert.match(first.stdout, /"decision":"auto_approve"/);
+  run.env.FAKE_GUARDIAN_LOAD_ERROR = '1';
+  const secondPayload = basePayload(run.transcriptPath, {
+    toolCall: { id: 'load-2', name: 'mcp_demo_delegate_to_agent', args: { task: 'second read-only review' } }
+  });
+  const loaded = loadSessionRecord(run.dataDir, 'test-conversation');
+  assert.equal(loaded.policyFingerprint.length > 0, true);
+  const second = runHook(secondPayload, run.env);
+  assert.match(second.stdout, /"decision":"auto_approve"/);
+  const prompts = promptLogRecords(promptLog);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1].prompt, /read-only automatic permission reviewer/);
+  assert.doesNotMatch(prompts[1].prompt, /continuing the same read-only permission review/);
+  const records = auditRecords(run.dataDir);
+  assert.equal(records.length, 2);
+  assert.equal(records[1].incremental_session, false);
+  assert.match(records[1].session_load_error, /fake load failure/);
+});
+
+test('hook: PreInvocation resets circuit breaker state for a new turn', () => {
+  const run = makeTestEnv({
+    response: JSON.stringify({
+      risk_level: 'critical',
+      user_authorization: 'unknown',
+      outcome: 'deny',
+      rationale: '高风险操作'
+    })
+  });
+  const promptLog = join(run.root, 'prompts.jsonl');
+  run.env.FAKE_GUARDIAN_PROMPT_LOG = promptLog;
+  const makePayload = index =>
+    basePayload(run.transcriptPath, {
+      toolCall: {
+        id: `turn-${index}`,
+        name: 'mcp_demo_delegate_to_agent',
+        args: { task: `dangerous task ${index}` }
+      }
+    });
+  for (let i = 0; i < 3; i += 1) {
+    assert.match(runHook(makePayload(i), run.env).stdout, /"decision":"deny"/);
+  }
+  const blocked = runHook(makePayload(3), run.env);
+  assert.match(blocked.stdout, /"decision":"deny"/);
+  assert.equal(promptLogRecords(promptLog).length, 3);
+  const reset = runHookEvent(
+    'PreInvocation',
+    { conversationId: 'test-conversation', lastUserInput: '请检查任务状态' },
+    run.env
+  );
+  assert.equal(reset.status, 0);
+  assert.equal(reset.stdout.trim(), '{}');
+  assert.match(runHook(makePayload(4), run.env).stdout, /"decision":"deny"/);
+  assert.equal(promptLogRecords(promptLog).length, 4);
+  const records = auditRecords(run.dataDir);
+  assert.equal(records[3].circuit_breaker, true);
+  assert.equal(records[4].circuit_breaker, false);
+});
+
+test('hook: concurrent session lock uses an ephemeral review and preserves state', () => {
+  const run = makeTestEnv({
+    response: JSON.stringify({
+      risk_level: 'low',
+      user_authorization: 'high',
+      outcome: 'allow',
+      rationale: '只读审查'
+    })
+  });
+  const promptLog = join(run.root, 'prompts.jsonl');
+  run.env.FAKE_GUARDIAN_PROMPT_LOG = promptLog;
+  const first = runHook(
+    basePayload(run.transcriptPath, {
+      toolCall: { id: 'lock-1', name: 'mcp_demo_delegate_to_agent', args: { task: 'read-only review' } }
+    }),
+    run.env
+  );
+  assert.match(first.stdout, /"decision":"auto_approve"/);
+  const sessionPath = sessionFilePath(run.dataDir, 'test-conversation');
+  const before = readFileSync(sessionPath, 'utf8');
+  const lock = acquireSessionLock(run.dataDir, 'test-conversation');
+  assert.equal(lock.acquired, true);
+  try {
+    const second = runHook(
+      basePayload(run.transcriptPath, {
+        toolCall: { id: 'lock-2', name: 'mcp_demo_delegate_to_agent', args: { task: 'another read-only review' } }
+      }),
+      run.env
+    );
+    assert.match(second.stdout, /"decision":"auto_approve"/);
+    assert.equal(readFileSync(sessionPath, 'utf8'), before);
+  } finally {
+    lock.release();
+  }
+  const prompts = promptLogRecords(promptLog);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1].prompt, /read-only automatic permission reviewer/);
+  const records = auditRecords(run.dataDir);
+  assert.equal(records[1].incremental_session, false);
+  assert.equal(loadSessionRecord(run.dataDir, 'test-conversation').reviews, 1);
 });
